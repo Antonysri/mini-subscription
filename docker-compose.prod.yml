@@ -1,0 +1,100 @@
+# ==============================================================================
+# Docker Compose: Production Multi-Container Orchestration (AWS EC2)
+#
+# ❓ INTHA FILE ENNA PANNUTHU?
+# Real Production Environment-ல் பாதுகாப்பு (Security) மற்றும் ஸ்திரத்தன்மைக்காக (Stability)
+# அமைக்கப்பட்ட Docker Compose configuration.
+#
+# 🔑 DEV vs PROD DIFFERENCES (Interview-க்கு மிக முக்கியம்!):
+# 1. Zero Port Leaks: Dev-ல் Database (3307), Redis (6380) ports வெளியே expose
+#    செய்திருப்போம். Prod-ல் அவை Docker Virtual Network-க்குள் மட்டுமே இருக்கும்!
+# 2. Host Port 80 Mapping: Container Nginx port 80-ஐ நேரடி Web Traffic-க்கு இணைக்கிறோம்.
+# 3. Restart Policy: "always" - Server reboot ஆனாலும் containers தானாகவே restart ஆகும்.
+# 4. Production Environment: .env.production கோப்பிலிருந்து secrets ஏற்றப்படும்.
+# ==============================================================================
+
+services:
+  # ----------------------------------------------------------------------------
+  # 1. APPLICATION SERVICE (Laravel 13 REST API + Bundled React 18 SPA)
+  # ----------------------------------------------------------------------------
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mini_sub_prod_app
+    restart: always
+    # Web Traffic: Host Port 80 -> Container Nginx Port 80
+    ports:
+      - "80:80"
+    env_file:
+      - .env.production
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks:
+      - mini_sub_prod_network
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # ----------------------------------------------------------------------------
+  # 2. DATABASE SERVICE (MySQL 8.0)
+  # ----------------------------------------------------------------------------
+  mysql:
+    image: mysql:8.0
+    container_name: mini_sub_prod_mysql
+    restart: always
+    # ⚠️ SECURITY: வெளி உலகிற்கு Port 3306-ஐ expose செய்யக் கூடாது!
+    # 'ports' section நீக்கப்பட்டு, வெறும் internal network வழியே App மட்டுமே பேசும்.
+    environment:
+      MYSQL_DATABASE: ${DB_DATABASE:-mini_subscription}
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-secret_db_pass}
+    volumes:
+      - mysql_prod_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${DB_PASSWORD:-secret_db_pass}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - mini_sub_prod_network
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+
+  # ----------------------------------------------------------------------------
+  # 3. IN-MEMORY CACHE SERVICE (Redis 7 Alpine)
+  # ----------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: mini_sub_prod_redis
+    restart: always
+    # ⚠️ SECURITY: Port 6379 வெளி உலகிற்கு மூடப்பட்டுள்ளது!
+    volumes:
+      - redis_prod_data:/data
+    networks:
+      - mini_sub_prod_network
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+# ------------------------------------------------------------------------------
+# VOLUMES: Persistent Storage (AWS EBS Volume-ல் தரவுகள் பாதுகாப்பாக இருக்கும்)
+# ------------------------------------------------------------------------------
+volumes:
+  mysql_prod_data:
+    driver: local
+  redis_prod_data:
+    driver: local
+
+# ------------------------------------------------------------------------------
+# NETWORKS: தனிமைப்படுத்தப்பட்ட Isolated Private Bridge
+# ------------------------------------------------------------------------------
+networks:
+  mini_sub_prod_network:
+    driver: bridge
